@@ -1,6 +1,6 @@
 {
   "name": "woocommerce_fusion",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "author": "Starktail (Pty) Ltd <support@starktail.com>",
   "main": "index.js",
   "devDependencies": {

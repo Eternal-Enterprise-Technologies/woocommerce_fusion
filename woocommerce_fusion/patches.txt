@@ -1,3 +1,4 @@
+[pre_model_sync]
 woocommerce_fusion.patches.v0.update_woocommerce_email_ids
 woocommerce_fusion.patches.v0.update_sales_order_woocommerce_payment_method_field #2023-11-08
 woocommerce_fusion.patches.v0.change_woocommerce_site_to_link_field
@@ -11,5 +12,8 @@ woocommerce_fusion.patches.v1.set_shipping_tax_account
 woocommerce_fusion.patches.v1.add_batch_doctypes_to_log_settings
 woocommerce_fusion.patches.v1.link_error_logs_to_sync_queue
 woocommerce_fusion.patches.v1.set_gst_state_on_woocommerce_addresses
+
+[post_model_sync]
+# These set the WooCommerce Server fields they are named for, so they run after the schema sync adds them
 woocommerce_fusion.patches.v1.set_b2b_portal_created_via
 woocommerce_fusion.patches.v1.set_b2b_customer_group
