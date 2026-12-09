@@ -1,4 +1,5 @@
 import json
+import unittest
 from unittest.mock import Mock, call, patch
 
 import frappe
@@ -998,6 +999,14 @@ class TestLineItemMetaDisplayValues(IntegrationTestCase):
 
 
 class TestSetGstState(IntegrationTestCase):
+	"""India Compliance is optional: the GST fields it adds to Address are only set when it is installed"""
+
+	@classmethod
+	def setUpClass(cls):
+		if "india_compliance" not in frappe.get_installed_apps():
+			raise unittest.SkipTest("India Compliance is not installed")
+		super().setUpClass()
+
 	def test_indian_address_gets_gst_state_and_number(self):
 		address = frappe._dict(country="India", state="Maharashtra", gst_state_number=None)
 		SynchroniseSalesOrder._set_gst_state(address)

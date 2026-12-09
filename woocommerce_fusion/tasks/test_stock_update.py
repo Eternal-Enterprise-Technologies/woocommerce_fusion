@@ -70,7 +70,7 @@ class TestWooCommerceStockSync(UnitTestCase):
 		actual_put_data = [call.kwargs["data"] for call in mock_api_instance.put.call_args_list]
 
 		expected_put_endpoints = ["products/1", "products/2"]
-		expected_data = {"stock_quantity": 15}
+		expected_data = {"manage_stock": True, "stock_quantity": 15}
 		expected_put_data = [expected_data for x in range(2)]
 		self.assertEqual(actual_put_endpoints, expected_put_endpoints)
 		self.assertEqual(actual_put_data, expected_put_data)
@@ -128,7 +128,7 @@ class TestWooCommerceStockSync(UnitTestCase):
 		actual_put_data = mock_api_instance.put.call_args.kwargs["data"]
 
 		expected_put_endpoint = "products/100/variations/101"
-		expected_data = {"stock_quantity": 15}
+		expected_data = {"manage_stock": True, "stock_quantity": 15}
 		self.assertEqual(actual_put_endpoint, expected_put_endpoint)
 		self.assertEqual(actual_put_data, expected_data)
 
@@ -151,9 +151,27 @@ class TestWooCommerceStockSync(UnitTestCase):
 		# Assertions to check if get_all was called correctly
 		self.assertEqual(mock_get_all.call_count, 3)
 		expected_calls = [
-			call(doctype="Item", filters={"disabled": 0}, fields=["name"], start=0, page_length=500),
-			call(doctype="Item", filters={"disabled": 0}, fields=["name"], start=500, page_length=500),
-			call(doctype="Item", filters={"disabled": 0}, fields=["name"], start=1000, page_length=500),
+			call(
+				doctype="Item",
+				filters={"parent_item_group": "ELLE", "disabled": 0},
+				fields=["name"],
+				start=0,
+				page_length=500,
+			),
+			call(
+				doctype="Item",
+				filters={"parent_item_group": "ELLE", "disabled": 0},
+				fields=["name"],
+				start=500,
+				page_length=500,
+			),
+			call(
+				doctype="Item",
+				filters={"parent_item_group": "ELLE", "disabled": 0},
+				fields=["name"],
+				start=1000,
+				page_length=500,
+			),
 		]
 		mock_get_all.assert_has_calls(expected_calls, any_order=True)
 
@@ -202,7 +220,9 @@ class TestWooCommerceStockSync(UnitTestCase):
 		update_stock_levels_on_woocommerce_site("some_item_code")
 
 		mock_api_instance.put.assert_called_once()
-		self.assertEqual(mock_api_instance.put.call_args.kwargs["data"], {"stock_quantity": 0})
+		self.assertEqual(
+			mock_api_instance.put.call_args.kwargs["data"], {"manage_stock": True, "stock_quantity": 0}
+		)
 
 	@patch("woocommerce_fusion.tasks.stock_update.frappe")
 	@patch("woocommerce_fusion.tasks.stock_update.APIWithRequestLogging", autospec=True)
@@ -229,7 +249,7 @@ class TestWooCommerceStockSync(UnitTestCase):
 		"""
 		update_stock_levels_for_all_enabled_items_in_background()
 
-		self.assertEqual(mock_get_all.call_args.kwargs["filters"], {})
+		self.assertEqual(mock_get_all.call_args.kwargs["filters"], {"parent_item_group": "ELLE"})
 
 
 class TestUOMConversion(UnitTestCase):
