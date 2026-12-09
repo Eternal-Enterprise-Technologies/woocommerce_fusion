@@ -54,6 +54,8 @@
   "customers_sync_section",
   "enable_dual_accounts",
   "customer_matching_email_domains",
+  "b2b_portal_created_via",
+  "b2b_customer_group",
   "section_addresses",
   "address_title_convention",
   "shipping_methods_sync_section",
@@ -615,6 +617,21 @@
    "label": "Match Customers by Email Domain"
   },
   {
+   "default": "b2b-portal",
+   "description": "Orders whose <b>Created Via</b> is this value come from the B2B portal. Their <b>Customer</b>, with its Address and Contact, is set up by hand first: the sync only finds it - on the order's <code>_pc_b2b_erp_customer</code> meta, then its billing email, then its mobile number - and never creates one. With no match the order is skipped and an error is logged. Leave empty to treat every order alike.",
+   "fieldname": "b2b_portal_created_via",
+   "fieldtype": "Data",
+   "label": "B2B Portal Orders Created Via"
+  },
+  {
+   "depends_on": "eval: doc.b2b_portal_created_via",
+   "description": "The <b>Customer Group</b> set on the Sales Order of a B2B portal order. Left empty, the Sales Order takes its Customer's group.",
+   "fieldname": "b2b_customer_group",
+   "fieldtype": "Link",
+   "label": "B2B Customer Group",
+   "options": "Customer Group"
+  },
+  {
    "default": "0",
    "depends_on": "eval: doc.enable_stock_level_synchronisation",
    "description": "Adjusts stock levels sent to WooCommerce by subtracting reserved stock, ensuring only available stock is synced",
@@ -723,7 +740,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-10-20 13:09:52.859238",
+ "modified": "2026-12-09 21:27:44.234608",
  "modified_by": "Administrator",
  "module": "WooCommerce",
  "name": "WooCommerce Server",
