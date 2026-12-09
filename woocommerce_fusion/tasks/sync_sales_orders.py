@@ -9,6 +9,7 @@ from frappe import _
 from frappe.utils import get_datetime
 from frappe.utils.data import cstr, now
 from jsonpath_ng.ext import parse
+from pypika.functions import Replace
 
 from woocommerce_fusion.exceptions import (
 	SyncDisabledError,
@@ -24,6 +25,9 @@ from woocommerce_fusion.woocommerce.doctype.woocommerce_order.woocommerce_order 
 from woocommerce_fusion.woocommerce.woocommerce_api import (
 	generate_woocommerce_record_name_from_domain_and_id,
 )
+
+# The order meta key the B2B portal puts the ERPNext Customer's ID under
+B2B_ERP_CUSTOMER_META_KEY = "_pc_b2b_erp_customer"
 
 
 def run_sales_order_sync_from_hook(doc, method):
@@ -570,7 +574,13 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 		"""
 		Create an ERPNext Sales Order from the given WooCommerce Order
 		"""
-		customer_docname = self.create_or_link_customer_and_address(wc_order)
+		b2b_portal_order = is_b2b_portal_order(wc_order)
+		if b2b_portal_order:
+			customer_docname = find_b2b_portal_customer(wc_order)
+			if not customer_docname:
+				return
+		else:
+			customer_docname = self.create_or_link_customer_and_address(wc_order)
 		self.create_missing_items(wc_order, json.loads(wc_order.line_items), wc_order.woocommerce_server)
 
 		new_sales_order = frappe.new_doc("Sales Order")
@@ -636,6 +646,9 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 		new_sales_order.place_of_supply = None
 		new_sales_order.company_gstin = None
 		new_sales_order.billing_address_gstin = None
+		if b2b_portal_order and wc_server.b2b_customer_group:
+			# Set before the Customer's details are filled in, which only fill what is still empty
+			new_sales_order.customer_group = wc_server.b2b_customer_group
 		new_sales_order.set_missing_lead_customer_details()
 		self.mark_taxes_included_in_rate(new_sales_order, wc_order)
 		new_sales_order.calculate_taxes_and_totals()
@@ -1442,6 +1455,100 @@ def find_existing_customer(email: str, wc_server) -> str | None:
 			return customer
 
 	return find_customer_by_email_domain(email, wc_server)
+
+
+def is_b2b_portal_order(wc_order: WooCommerceOrder) -> bool:
+	"""
+	Whether the order came through the B2B portal: its Customer is set up by hand in ERPNext, and the
+	sync only finds it, never creating or updating a Customer, Address or Contact for it
+	"""
+	created_via = frappe.get_cached_doc(
+		"WooCommerce Server", wc_order.woocommerce_server
+	).b2b_portal_created_via
+	return bool(created_via) and wc_order.created_via == created_via.strip()
+
+
+def find_b2b_portal_customer(wc_order: WooCommerceOrder) -> str | None:
+	"""
+	The Customer set up by hand in ERPNext for a B2B portal order: the one the portal names in the
+	order's meta, else one found on its billing email, then on its billing phone. Nothing is created
+	or changed - with no match the order is left unsynced and an error is logged, so it goes through
+	on a later sync once the Customer exists.
+	"""
+	billing = json.loads(wc_order.billing or "{}")
+	email = cstr(billing.get("email")).strip()
+	phone = cstr(billing.get("phone")).strip()
+	erp_customer = get_order_meta_value(wc_order, B2B_ERP_CUSTOMER_META_KEY)
+	wc_server = frappe.get_cached_doc("WooCommerce Server", wc_order.woocommerce_server)
+
+	customer = (
+		(erp_customer if erp_customer and frappe.db.exists("Customer", erp_customer) else None)
+		or find_existing_customer(email, wc_server)
+		or find_customer_by_phone(phone)
+	)
+	if not customer:
+		frappe.log_error(
+			"WooCommerce Error",
+			_(
+				"No Customer found for B2B portal order {0} ({1}: {2}, email: {3}, phone: {4}). Create the "
+				"Customer, or a Contact holding this email or phone linked to it, and the order will sync "
+				"on the next run."
+			).format(wc_order.id, B2B_ERP_CUSTOMER_META_KEY, erp_customer or "-", email or "-", phone or "-"),
+		)
+	return customer
+
+
+def get_order_meta_value(wc_order: WooCommerceOrder, key: str) -> str:
+	"""The order's meta value under `key`, as a stripped string - empty when it has none"""
+	meta_data = wc_order.get("meta_data") or []
+	if isinstance(meta_data, str):
+		meta_data = json.loads(meta_data or "[]")
+	value = next((meta.get("value") for meta in meta_data if meta.get("key") == key), None)
+	return cstr(value).strip()
+
+
+def find_customer_by_phone(phone: str) -> str | None:
+	"""
+	A Customer whose mobile number, or a linked Contact's phone, ends in the same last 10 digits -
+	so "+91 98290 12345" and "9829012345" are the same number.
+	"""
+	digits = "".join(ch for ch in phone or "" if ch.isdigit())[-10:]
+	if len(digits) < 10:
+		return None
+	pattern = f"%{digits}"
+
+	customer = frappe.qb.DocType("Customer")
+	found = (
+		frappe.qb.from_(customer)
+		.select(customer.name)
+		.where(digits_only(customer.mobile_no).like(pattern))
+		.limit(1)
+		.run(pluck=True)
+	)
+	if found:
+		return found[0]
+
+	contact_phone = frappe.qb.DocType("Contact Phone")
+	link = frappe.qb.DocType("Dynamic Link")
+	found = (
+		frappe.qb.from_(contact_phone)
+		.join(link)
+		.on((link.parenttype == "Contact") & (link.parent == contact_phone.parent))
+		.join(customer)
+		.on(customer.name == link.link_name)
+		.select(customer.name)
+		.where((link.link_doctype == "Customer") & digits_only(contact_phone.phone).like(pattern))
+		.limit(1)
+		.run(pluck=True)
+	)
+	return found[0] if found else None
+
+
+def digits_only(field):
+	"""The phone column with the separators people type removed, to compare on its digits"""
+	for separator in (" ", "-", "(", ")", "."):
+		field = Replace(field, separator, "")
+	return field
 
 
 def create_contact(data, customer):

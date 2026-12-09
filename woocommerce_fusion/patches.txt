@@ -11,3 +11,5 @@ woocommerce_fusion.patches.v1.set_shipping_tax_account
 woocommerce_fusion.patches.v1.add_batch_doctypes_to_log_settings
 woocommerce_fusion.patches.v1.link_error_logs_to_sync_queue
 woocommerce_fusion.patches.v1.set_gst_state_on_woocommerce_addresses
+woocommerce_fusion.patches.v1.set_b2b_portal_created_via
+woocommerce_fusion.patches.v1.set_b2b_customer_group

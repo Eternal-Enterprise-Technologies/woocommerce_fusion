@@ -1,17 +1,22 @@
 import json
+import unittest
 from unittest.mock import Mock, call, patch
 
 import frappe
 from erpnext import get_default_company
+from erpnext.selling.doctype.sales_order.sales_order import SalesOrder
 from frappe.tests import IntegrationTestCase
 
 from woocommerce_fusion.tasks.sync_sales_orders import (
 	SynchroniseSalesOrder,
 	encode_line_item_meta_display_values,
+	find_b2b_portal_customer,
 	find_customer_by_email_domain,
+	find_customer_by_phone,
 	find_existing_contact,
 	find_existing_customer,
 	get_customer_selling_price_list,
+	is_b2b_portal_order,
 )
 from woocommerce_fusion.woocommerce.woocommerce_api import (
 	generate_woocommerce_record_name_from_domain_and_id,
@@ -595,6 +600,234 @@ class TestCustomerMatching(IntegrationTestCase):
 		)
 
 
+class TestB2BPortalCustomer(IntegrationTestCase):
+	"""
+	B2B portal orders belong to a Customer set up by hand in ERPNext. The sync finds it on the billing
+	email, then the billing phone, and never creates a Customer of its own.
+	"""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		cls.customer_name = frappe.db.get_value("Customer", {"customer_name": "Test B2B Portal Customer"})
+		if not cls.customer_name:
+			cls.customer_name = (
+				frappe.get_doc(
+					{
+						"doctype": "Customer",
+						"customer_name": "Test B2B Portal Customer",
+						"customer_type": "Company",
+					}
+				)
+				.insert(ignore_permissions=True)
+				.name
+			)
+			contact = frappe.get_doc({"doctype": "Contact", "first_name": "B2B Buyer"})
+			contact.add_email("buyer@b2b-portal-test.example", is_primary=1)
+			contact.add_phone("+91 98290 12345", is_primary_mobile_no=1)
+			contact.append("links", {"link_doctype": "Customer", "link_name": cls.customer_name})
+			contact.insert(ignore_permissions=True)
+
+		cls.meta_customer_name = frappe.db.get_value("Customer", {"customer_name": "Test B2B Meta Customer"})
+		if not cls.meta_customer_name:
+			cls.meta_customer_name = (
+				frappe.get_doc(
+					{
+						"doctype": "Customer",
+						"customer_name": "Test B2B Meta Customer",
+						"customer_type": "Company",
+					}
+				)
+				.insert(ignore_permissions=True)
+				.name
+			)
+
+	def setUp(self):
+		self.server = frappe._dict(
+			customer_matching_email_domains=None,
+			enable_dual_accounts=0,
+			b2b_portal_created_via="b2b-portal",
+		)
+		patcher = patch(
+			"woocommerce_fusion.tasks.sync_sales_orders.frappe.get_cached_doc", return_value=self.server
+		)
+		patcher.start()
+		self.addCleanup(patcher.stop)
+
+	def b2b_order(self, email="", phone="", erp_customer=None):
+		meta_data = [{"id": 1, "key": "_pc_b2b_erp_customer", "value": erp_customer}] if erp_customer else []
+		return frappe._dict(
+			id=901,
+			created_via="b2b-portal",
+			woocommerce_server="b2b-test-server",
+			billing=json.dumps({"email": email, "phone": phone}),
+			meta_data=json.dumps(meta_data),
+		)
+
+	def test_the_customer_named_in_the_order_meta_comes_first(self):
+		"""The portal's own Customer ID wins over a different Customer holding the billing email"""
+		order = self.b2b_order(email="buyer@b2b-portal-test.example", erp_customer=self.meta_customer_name)
+		self.assertEqual(find_b2b_portal_customer(order), self.meta_customer_name)
+
+	def test_an_unknown_customer_in_the_meta_falls_back_to_the_email(self):
+		order = self.b2b_order(email="buyer@b2b-portal-test.example", erp_customer="No Such Customer")
+		self.assertEqual(find_b2b_portal_customer(order), self.customer_name)
+
+	def test_the_order_is_b2b_when_created_via_matches_the_server_setting(self):
+		self.assertTrue(is_b2b_portal_order(self.b2b_order()))
+		self.assertFalse(is_b2b_portal_order(frappe._dict(self.b2b_order(), created_via="checkout")))
+
+	def test_an_empty_server_setting_treats_no_order_as_b2b(self):
+		self.server.b2b_portal_created_via = None
+		self.assertFalse(is_b2b_portal_order(self.b2b_order()))
+
+	def test_the_customer_is_found_on_the_billing_email(self):
+		order = self.b2b_order(email="buyer@b2b-portal-test.example")
+		self.assertEqual(find_b2b_portal_customer(order), self.customer_name)
+
+	def test_the_customer_is_found_on_the_phone_when_the_email_is_unknown(self):
+		order = self.b2b_order(email="someone@unknown.example", phone="9829012345")
+		self.assertEqual(find_b2b_portal_customer(order), self.customer_name)
+
+	def test_the_phone_matches_whatever_its_format(self):
+		self.assertEqual(find_customer_by_phone("0091-98290-12345"), self.customer_name)
+
+	def test_a_short_phone_matches_nothing(self):
+		self.assertIsNone(find_customer_by_phone("12345"))
+
+	@patch("woocommerce_fusion.tasks.sync_sales_orders.frappe.log_error")
+	def test_no_match_logs_an_error(self, mock_log_error):
+		order = self.b2b_order(email="someone@unknown.example", phone="1111111111")
+
+		self.assertIsNone(find_b2b_portal_customer(order))
+		mock_log_error.assert_called_once()
+
+	@patch("woocommerce_fusion.tasks.sync_sales_orders.frappe.log_error")
+	def test_no_customer_or_sales_order_is_created_without_a_match(self, _mock_log_error):
+		sync = SynchroniseSalesOrder()
+		sync.create_or_link_customer_and_address = Mock()
+		sync.create_missing_items = Mock()
+
+		sync.create_sales_order(self.b2b_order(email="someone@unknown.example"))
+
+		sync.create_or_link_customer_and_address.assert_not_called()
+		sync.create_missing_items.assert_not_called()
+		self.assertIsNone(getattr(sync, "sales_order", None))
+
+
+class TestB2BSalesOrderCustomerGroup(IntegrationTestCase):
+	"""
+	The Sales Order of a B2B portal order is classed under the server's B2B Customer Group, whatever
+	the group of its hand-made Customer. Other orders keep their Customer's group.
+	"""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		for group in ("Test B2B Order Group", "Test B2B Customer Own Group"):
+			if not frappe.db.exists("Customer Group", group):
+				frappe.get_doc(
+					{
+						"doctype": "Customer Group",
+						"customer_group_name": group,
+						"parent_customer_group": "All Customer Groups",
+					}
+				).insert(ignore_permissions=True)
+
+		cls.customer = frappe.db.get_value("Customer", {"customer_name": "Test B2B Group Customer"})
+		if not cls.customer:
+			cls.customer = (
+				frappe.get_doc(
+					{
+						"doctype": "Customer",
+						"customer_name": "Test B2B Group Customer",
+						"customer_type": "Company",
+						"customer_group": "Test B2B Customer Own Group",
+					}
+				)
+				.insert(ignore_permissions=True)
+				.name
+			)
+
+	def sales_order_group(self, created_via, b2b_customer_group="Test B2B Order Group"):
+		"""The customer group the Sales Order is inserted with"""
+		server = frappe._dict(
+			b2b_portal_created_via="b2b-portal",
+			b2b_customer_group=b2b_customer_group,
+			company=get_default_company(),
+			delivery_after_days=7,
+			enable_shipping_methods_sync=0,
+			shipping_rule_map=[],
+			submit_sales_orders=0,
+			sales_taxes_and_charges_template=None,
+			f_n_f_account=None,
+			f_n_f_tax_account=None,
+		)
+		order = frappe._dict(
+			id=903,
+			number="903",
+			created_via=created_via,
+			woocommerce_server="group-test-server",
+			status="processing",
+			currency=frappe.db.get_value("Company", server.company, "default_currency"),
+			customer_note="",
+			date_created="2026-12-09T10:00:00",
+			payment_method="cod",
+			payment_method_title="Cash on delivery",
+			line_items="[]",
+			shipping_lines="[]",
+			shipping_tax="0",
+			shipping_total="0",
+			meta_data=json.dumps([{"key": "_pc_b2b_erp_customer", "value": self.customer}]),
+			billing=json.dumps({}),
+		)
+		sync = SynchroniseSalesOrder()
+		for method in (
+			"create_or_link_customer_and_address",
+			"create_missing_items",
+			"set_items_in_sales_order",
+			"set_fee_lines_in_sales_order",
+			"mark_taxes_included_in_rate",
+			"create_and_link_payment_entry",
+		):
+			setattr(sync, method, Mock(return_value=self.customer))
+
+		inserted = []
+		get_cached_doc = frappe.get_cached_doc
+		with (
+			patch(
+				"woocommerce_fusion.tasks.sync_sales_orders.frappe.get_cached_doc",
+				side_effect=lambda doctype, *args, **kwargs: (
+					server if doctype == "WooCommerce Server" else get_cached_doc(doctype, *args, **kwargs)
+				),
+			),
+			patch.object(
+				SalesOrder, "insert", autospec=True, side_effect=lambda so: inserted.append(so.customer_group)
+			),
+			patch.object(SalesOrder, "calculate_taxes_and_totals"),
+			patch.object(SalesOrder, "reload"),
+			patch.object(SalesOrder, "save"),
+		):
+			sync.create_sales_order(order)
+		return inserted[0]
+
+	def test_a_b2b_sales_order_gets_the_b2b_customer_group(self):
+		self.assertEqual(self.sales_order_group("b2b-portal"), "Test B2B Order Group")
+
+	def untouched_group(self):
+		"""The group ERPNext gives a Sales Order for this Customer on its own: the site's default
+		Customer Group where one is set, else the Customer's"""
+		return frappe.new_doc("Sales Order").customer_group or "Test B2B Customer Own Group"
+
+	def test_without_a_b2b_group_the_sales_order_group_is_left_to_erpnext(self):
+		self.assertEqual(
+			self.sales_order_group("b2b-portal", b2b_customer_group=None), self.untouched_group()
+		)
+
+	def test_a_web_order_is_left_to_erpnext(self):
+		self.assertEqual(self.sales_order_group("checkout"), self.untouched_group())
+
+
 class TestOrderLineItemFieldMap(IntegrationTestCase):
 	"""
 	The order line mapper matched nothing on a meta key WooCommerce had not written, then raised
@@ -766,6 +999,14 @@ class TestLineItemMetaDisplayValues(IntegrationTestCase):
 
 
 class TestSetGstState(IntegrationTestCase):
+	"""India Compliance is optional: the GST fields it adds to Address are only set when it is installed"""
+
+	@classmethod
+	def setUpClass(cls):
+		if "india_compliance" not in frappe.get_installed_apps():
+			raise unittest.SkipTest("India Compliance is not installed")
+		super().setUpClass()
+
 	def test_indian_address_gets_gst_state_and_number(self):
 		address = frappe._dict(country="India", state="Maharashtra", gst_state_number=None)
 		SynchroniseSalesOrder._set_gst_state(address)

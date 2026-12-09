@@ -103,10 +103,11 @@ class TestWooCommerceSync(UnitTestCase):
 		# Assert that the item need to be updated
 		mock_update_woocommerce_product.assert_called_once_with(wc_product, sync.item)
 
+	@patch("woocommerce_fusion.tasks.sync_items.frappe.get_cached_doc")
 	@patch("woocommerce_fusion.tasks.sync.frappe")
 	@patch.object(SynchroniseItem, "create_item")
 	def test_sync_items_while_passing_item_should_create_item_if_no_item(
-		self, mock_create_item, mock_frappe, mock_set_sync_hash, mock_run_item_sync
+		self, mock_create_item, mock_frappe, mock_get_cached_doc, mock_set_sync_hash, mock_run_item_sync
 	):
 		"""
 		Test that the 'sync_items' function should create a Item if
@@ -117,6 +118,8 @@ class TestWooCommerceSync(UnitTestCase):
 
 		mock_frappe.get_doc.return_value = Mock()
 		mock_frappe.get_single.return_value = Mock()
+		# Items are only created when the server allows it
+		mock_get_cached_doc.return_value = Mock(enable_item_creation=1)
 
 		woocommerce_server = "site1.example.com"
 		woocommerce_id = 1
