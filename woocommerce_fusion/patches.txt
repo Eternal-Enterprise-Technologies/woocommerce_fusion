@@ -17,3 +17,4 @@ woocommerce_fusion.patches.v1.set_gst_state_on_woocommerce_addresses
 # These set the WooCommerce Server fields they are named for, so they run after the schema sync adds them
 woocommerce_fusion.patches.v1.set_b2b_portal_created_via
 woocommerce_fusion.patches.v1.set_b2b_customer_group
+woocommerce_fusion.patches.v1.apply_pricing_rules_on_b2b_sales_orders
