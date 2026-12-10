@@ -16,7 +16,9 @@ from woocommerce_fusion.tasks.sync_sales_orders import (
 	find_existing_contact,
 	find_existing_customer,
 	get_customer_selling_price_list,
+	get_woocommerce_line_price,
 	is_b2b_portal_order,
+	prices_include_tax,
 )
 from woocommerce_fusion.woocommerce.woocommerce_api import (
 	generate_woocommerce_record_name_from_domain_and_id,
@@ -826,6 +828,77 @@ class TestB2BSalesOrderCustomerGroup(IntegrationTestCase):
 
 	def test_a_web_order_is_left_to_erpnext(self):
 		self.assertEqual(self.sales_order_group("checkout"), self.untouched_group())
+
+
+class TestB2BPriceListRate(IntegrationTestCase):
+	"""
+	The B2B portal sends list prices and gives the margin as a fee line, so a B2B line carries its
+	price as the Price List Rate for an ERPNext Pricing Rule to discount. Web order prices are final.
+	"""
+
+	def line(self, created_via):
+		server = frappe._dict(
+			warehouse="Stores", b2b_portal_created_via="b2b-portal", order_line_item_field_map=[]
+		)
+		order = frappe._dict(
+			woocommerce_server="price-list-test-server",
+			created_via=created_via,
+			prices_include_tax=0,
+			line_items=json.dumps([{"product_id": 0, "quantity": 1, "total": "1499.00", "price": 1499}]),
+		)
+		sales_order = frappe.new_doc("Sales Order")
+		sales_order.woocommerce_server = order.woocommerce_server
+		sync = SynchroniseSalesOrder()
+		sync.woocommerce_order = None
+		with (
+			patch("woocommerce_fusion.tasks.sync_sales_orders.frappe.get_cached_doc", return_value=server),
+			patch(
+				"woocommerce_fusion.tasks.sync_sales_orders.create_placeholder_item",
+				return_value=frappe._dict(name="Placeholder", item_name="Placeholder", has_variants=0),
+			),
+		):
+			sync.set_items_in_sales_order(sales_order, order)
+		return sales_order.items[0]
+
+	def test_a_b2b_line_carries_its_price_as_the_price_list_rate(self):
+		line = self.line("b2b-portal")
+		self.assertEqual((line.price_list_rate, line.rate), (1499, 1499))
+
+	def test_a_web_line_leaves_the_price_list_rate_to_erpnext(self):
+		self.assertFalse(self.line("checkout").price_list_rate)
+
+
+class TestB2BPrices(IntegrationTestCase):
+	"""What a B2B portal order's prices mean: GST Inclusive per the portal, list prices in WooCommerce"""
+
+	def setUp(self):
+		server = frappe._dict(b2b_portal_created_via="b2b-portal")
+		patcher = patch(
+			"woocommerce_fusion.tasks.sync_sales_orders.frappe.get_cached_doc", return_value=server
+		)
+		patcher.start()
+		self.addCleanup(patcher.stop)
+
+	def order(self, created_via="b2b-portal", gst_inclusive="yes", prices_include_tax=0):
+		return frappe._dict(
+			woocommerce_server="b2b-prices-test-server",
+			created_via=created_via,
+			prices_include_tax=prices_include_tax,
+			meta_data=json.dumps([{"key": "_pc_b2b_gst_inclusive", "value": gst_inclusive}]),
+		)
+
+	def test_the_portal_gst_inclusive_choice_makes_prices_tax_inclusive(self):
+		self.assertTrue(prices_include_tax(self.order()))
+		self.assertFalse(prices_include_tax(self.order(gst_inclusive="no")))
+
+	def test_a_web_order_follows_woocommerce_alone(self):
+		self.assertFalse(prices_include_tax(self.order(created_via="checkout")))
+		self.assertTrue(prices_include_tax(self.order(created_via="checkout", prices_include_tax=1)))
+
+	def test_woocommerce_keeps_the_list_price_of_a_b2b_line(self):
+		line = frappe._dict(price_list_rate=1499, rate=1035.66)
+		self.assertEqual(get_woocommerce_line_price(line, b2b_portal_order=True), 1499)
+		self.assertEqual(get_woocommerce_line_price(line, b2b_portal_order=False), 1035.66)
 
 
 class TestOrderLineItemFieldMap(IntegrationTestCase):

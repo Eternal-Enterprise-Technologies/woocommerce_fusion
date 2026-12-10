@@ -28,6 +28,7 @@ from woocommerce_fusion.woocommerce.woocommerce_api import (
 
 # The order meta key the B2B portal puts the ERPNext Customer's ID under
 B2B_ERP_CUSTOMER_META_KEY = "_pc_b2b_erp_customer"
+B2B_GST_INCLUSIVE_META_KEY = "_pc_b2b_gst_inclusive"
 
 
 def run_sales_order_sync_from_hook(doc, method):
@@ -474,6 +475,7 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 
 		# Update the line_items field if necessary
 		if wc_server.sync_so_items_to_wc:
+			b2b_portal_order = is_b2b_portal_order(wc_order)
 			sales_order_items_changed = False
 			line_items = json.loads(wc_order.line_items)
 			# Check if count of line items are different
@@ -487,7 +489,8 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 					elif (
 						int(so_item.woocommerce_id) != line_items[i]["product_id"]
 						or so_item.qty != line_items[i]["quantity"]
-						or so_item.rate != get_tax_inc_price_for_woocommerce_line_item(line_items[i])
+						or get_woocommerce_line_price(so_item, b2b_portal_order)
+						!= get_tax_inc_price_for_woocommerce_line_item(line_items[i])
 					):
 						sales_order_items_changed = True
 						break
@@ -498,7 +501,7 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 					{
 						"product_id": so_item.woocommerce_id,
 						"quantity": so_item.qty,
-						"price": so_item.rate,
+						"price": get_woocommerce_line_price(so_item, b2b_portal_order),
 						"meta_data": encode_line_item_meta_display_values(
 							line_items[i].get("meta_data", []) if i < len(line_items) else []
 						),
@@ -856,6 +859,7 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 		if not wc_server.warehouse:
 			frappe.throw(_("Please set Warehouse in WooCommerce Server"))
 
+		b2b_portal_order = is_b2b_portal_order(wc_order)
 		for item in json.loads(wc_order.line_items):
 			woocomm_item_id = item.get("variation_id") or item.get("product_id")
 
@@ -901,7 +905,7 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 				float(item.get("total")) / float(item.get("quantity")) if float(item.get("quantity")) else 0
 			)
 			# If prices include tax in WooCommerce, calculate tax-inclusive rate
-			if wc_order.prices_include_tax:
+			if prices_include_tax(wc_order):
 				rate = get_tax_inc_price_for_woocommerce_line_item(item)
 
 			new_sales_order_line = {
@@ -914,6 +918,10 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 				"warehouse": wc_server.warehouse,
 				"discount_percentage": 100 if item.get("price") == 0 else 0,
 			}
+			if b2b_portal_order:
+				# The portal sends list prices and gives the buyer's margin as a fee line; with the price
+				# as the Price List Rate, the margin comes from the ERPNext Pricing Rule on each line
+				new_sales_order_line["price_list_rate"] = rate
 
 			# Process Order Item Line Field Mappings
 			self.set_sales_order_item_fields(woocommerce_order_line_item=item, so_item=new_sales_order_line)
@@ -933,10 +941,10 @@ class SynchroniseSalesOrder(SynchroniseWooCommerce):
 	@staticmethod
 	def mark_taxes_included_in_rate(sales_order, wc_order) -> None:
 		"""
-		Item rates are tax-inclusive when WooCommerce "prices_include_tax" is set, so flag the
-		template tax rows as "Included in Print Rate" to stop ERPNext adding tax on top.
+		Item rates are tax-inclusive when the order's prices include tax, so flag the template tax
+		rows as "Included in Print Rate" to stop ERPNext adding tax on top.
 		"""
-		if not wc_order.prices_include_tax:
+		if not prices_include_tax(wc_order):
 			return
 		for tax in sales_order.get("taxes"):
 			# ERPNext does not allow "Actual" or "On Previous Row Total" rows to be inclusive
@@ -1496,6 +1504,29 @@ def find_b2b_portal_customer(wc_order: WooCommerceOrder) -> str | None:
 			).format(wc_order.id, B2B_ERP_CUSTOMER_META_KEY, erp_customer or "-", email or "-", phone or "-"),
 		)
 	return customer
+
+
+def prices_include_tax(wc_order: WooCommerceOrder) -> bool:
+	"""
+	Whether the order's item prices include tax: WooCommerce's own setting, or for a B2B portal order
+	the portal's GST Inclusive choice
+	"""
+	if wc_order.prices_include_tax:
+		return True
+	return (
+		is_b2b_portal_order(wc_order)
+		and get_order_meta_value(wc_order, B2B_GST_INCLUSIVE_META_KEY).lower() == "yes"
+	)
+
+
+def get_woocommerce_line_price(so_item: SalesOrderItem, b2b_portal_order: bool) -> float:
+	"""
+	The price of a Sales Order line as WooCommerce holds it. A B2B portal line keeps the list price
+	there, with the margin as a fee line, while ERPNext's Pricing Rule discounts the line's rate.
+	"""
+	if b2b_portal_order and so_item.price_list_rate:
+		return so_item.price_list_rate
+	return so_item.rate
 
 
 def get_order_meta_value(wc_order: WooCommerceOrder, key: str) -> str:
