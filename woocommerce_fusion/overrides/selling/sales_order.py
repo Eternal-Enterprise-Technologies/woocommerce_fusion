@@ -64,7 +64,11 @@ class CustomSalesOrder(SalesOrder):
 		"""
 		This is called when a document's values has been changed (including db_set).
 		"""
-		# If Sales Order Status Sync is enabled, update the WooCommerce status of the Sales Order
+		# If Sales Order Status Sync is enabled, update the WooCommerce status of the Sales Order.
+		# A change made only inside ERPNext, such as a patch amending the order, sets the flag to keep
+		# WooCommerce out of it.
+		if self.flags.get("skip_woocommerce_status_sync"):
+			return
 		if self.woocommerce_id and self.woocommerce_server:
 			wc_server = frappe.get_cached_doc("WooCommerce Server", self.woocommerce_server)
 			if wc_server.enable_so_status_sync:
