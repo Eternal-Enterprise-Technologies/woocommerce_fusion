@@ -1,6 +1,11 @@
 import frappe
 from frappe.query_builder import Criterion
 
+from woocommerce_fusion.tasks.sync_sales_orders import is_b2b_portal_order
+from woocommerce_fusion.woocommerce.woocommerce_api import (
+	generate_woocommerce_record_name_from_domain_and_id,
+)
+
 ERROR_TITLE = "WooCommerce B2B Pricing Rule Patch"
 
 
@@ -10,11 +15,15 @@ def execute():
 	the Pricing Rule they matched had nothing to discount. Give those lines the price as their Price
 	List Rate and save, so the rule takes its discount off. A submitted order is cancelled and amended;
 	one already delivered, billed or paid is left alone and logged, for fixing by hand.
+
+	Web (B2C) orders are never touched: each order is checked against its WooCommerce order, the same
+	way the sync tells a B2B portal order apart, and one that cannot be checked is left alone.
 	"""
 	for name in get_undiscounted_b2b_sales_orders():
 		frappe.db.savepoint("b2b_pricing_rule")
 		try:
-			apply_pricing_rules(name)
+			if is_b2b_portal_sales_order(name):
+				apply_pricing_rules(name)
 		except Exception:
 			frappe.db.rollback(save_point="b2b_pricing_rule")
 			frappe.log_error(ERROR_TITLE, f"Sales Order {name}\n\n{frappe.get_traceback()}")
@@ -27,7 +36,7 @@ def get_undiscounted_b2b_sales_orders() -> list[str]:
 	"""
 	servers = frappe.get_all(
 		"WooCommerce Server",
-		filters={"b2b_customer_group": ("is", "set")},
+		filters={"b2b_customer_group": ("is", "set"), "b2b_portal_created_via": ("is", "set")},
 		fields=["name", "b2b_customer_group"],
 	)
 	if not servers:
@@ -60,6 +69,29 @@ def is_undiscounted(so_item):
 		& so_item.pricing_rules.isnotnull()
 		& (so_item.pricing_rules != "")
 	)
+
+
+def is_b2b_portal_sales_order(name: str) -> bool:
+	"""
+	Whether the Sales Order's WooCommerce order came through the B2B portal. ERPNext keeps no record
+	of how an order was created, so WooCommerce is asked; until it answers, the order counts as not B2B.
+	"""
+	woocommerce_server, woocommerce_id = frappe.db.get_value(
+		"Sales Order", name, ["woocommerce_server", "woocommerce_id"]
+	)
+	try:
+		wc_order = frappe.get_doc(
+			"WooCommerce Order",
+			generate_woocommerce_record_name_from_domain_and_id(woocommerce_server, woocommerce_id),
+		)
+	except Exception:
+		frappe.log_error(
+			ERROR_TITLE,
+			f"Sales Order {name} was left alone: its WooCommerce order could not be read to tell whether it "
+			f"is a B2B portal order.\n\n{frappe.get_traceback()}",
+		)
+		return False
+	return is_b2b_portal_order(wc_order)
 
 
 def apply_pricing_rules(name: str) -> None:
