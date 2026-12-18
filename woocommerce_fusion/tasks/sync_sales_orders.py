@@ -118,7 +118,7 @@ def run_sales_order_sync(
 WC_ORDER_SYNC_DONE_EVENT = "woocommerce_order_sync_done"
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def enqueue_woocommerce_order_sync(woocommerce_order_name: str) -> None:
 	"""
 	Sync one WooCommerce Order in a background job. An order with many lines reads each product from
