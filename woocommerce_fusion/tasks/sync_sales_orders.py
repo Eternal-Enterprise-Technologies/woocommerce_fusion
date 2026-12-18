@@ -6,7 +6,7 @@ from erpnext.accounts.party import get_default_price_list
 from erpnext.selling.doctype.sales_order.sales_order import SalesOrder
 from erpnext.selling.doctype.sales_order_item.sales_order_item import SalesOrderItem
 from frappe import _
-from frappe.utils import get_datetime
+from frappe.utils import cint, get_datetime
 from frappe.utils.data import cstr, now
 from jsonpath_ng.ext import parse
 from pypika.functions import Replace
@@ -1467,13 +1467,15 @@ def find_existing_customer(email: str, wc_server) -> str | None:
 
 def is_b2b_portal_order(wc_order: WooCommerceOrder) -> bool:
 	"""
-	Whether the order came through the B2B portal: its Customer is set up by hand in ERPNext, and the
-	sync only finds it, never creating or updating a Customer, Address or Contact for it
+	Whether the order is a B2B portal order: every order of a WooCommerce Server ticked as the B2B
+	Portal Server is one, however it was created there. Its Customer is set up by hand in ERPNext, and
+	the sync only finds it, never creating or updating a Customer, Address or Contact for it.
 	"""
-	created_via = frappe.get_cached_doc(
-		"WooCommerce Server", wc_order.woocommerce_server
-	).b2b_portal_created_via
-	return bool(created_via) and wc_order.created_via == created_via.strip()
+	return is_b2b_portal_server(wc_order.woocommerce_server)
+
+
+def is_b2b_portal_server(woocommerce_server: str) -> bool:
+	return bool(cint(frappe.get_cached_doc("WooCommerce Server", woocommerce_server).is_b2b_portal_server))
 
 
 def find_b2b_portal_customer(wc_order: WooCommerceOrder) -> str | None:
