@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import frappe
 from frappe.tests import UnitTestCase
 
@@ -5,6 +7,15 @@ from woocommerce_fusion.tasks.sync_sales_orders import SynchroniseSalesOrder
 
 
 class TestMarkTaxesIncludedInRate(UnitTestCase):
+	def setUp(self):
+		# A web (B2C) store: the order's own prices_include_tax decides
+		web_server = frappe._dict(is_b2b_portal_server=0)
+		patcher = patch(
+			"woocommerce_fusion.tasks.sync_sales_orders.frappe.get_cached_doc", return_value=web_server
+		)
+		patcher.start()
+		self.addCleanup(patcher.stop)
+
 	def _sales_order(self, *charge_types):
 		taxes = [
 			frappe._dict(charge_type=charge_type, included_in_print_rate=0) for charge_type in charge_types

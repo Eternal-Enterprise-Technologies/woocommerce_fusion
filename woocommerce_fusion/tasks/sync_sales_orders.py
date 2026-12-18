@@ -115,6 +115,38 @@ def run_sales_order_sync(
 	)
 
 
+WC_ORDER_SYNC_DONE_EVENT = "woocommerce_order_sync_done"
+
+
+@frappe.whitelist(methods=["POST"])
+def enqueue_woocommerce_order_sync(woocommerce_order_name: str) -> None:
+	"""
+	Sync one WooCommerce Order in a background job. An order with many lines reads each product from
+	WooCommerce in turn, which takes longer than a web request is given: run inside the request, the
+	sync was cut off with a Request Timeout.
+	"""
+	frappe.enqueue(
+		sync_woocommerce_order_and_notify,
+		queue="long",
+		job_id=f"woocommerce_order_sync::{woocommerce_order_name}",
+		deduplicate=True,
+		woocommerce_order_name=woocommerce_order_name,
+	)
+
+
+def sync_woocommerce_order_and_notify(woocommerce_order_name: str) -> None:
+	"""Sync the order, then tell the user who asked for it how it went"""
+	outcome = {"woocommerce_order": woocommerce_order_name, "sales_order": None, "error": None}
+	try:
+		sales_order, _wc_order = run_sales_order_sync(woocommerce_order_name=woocommerce_order_name)
+		outcome["sales_order"] = sales_order.name if sales_order else None
+	except Exception as err:
+		outcome["error"] = str(err) or type(err).__name__
+		raise
+	finally:
+		frappe.publish_realtime(WC_ORDER_SYNC_DONE_EVENT, outcome, user=frappe.session.user)
+
+
 @frappe.whitelist()
 def bulk_sync_woocommerce_orders(order_names):
 	"""
