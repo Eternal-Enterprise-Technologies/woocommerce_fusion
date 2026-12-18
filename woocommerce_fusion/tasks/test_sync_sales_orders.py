@@ -648,7 +648,7 @@ class TestB2BPortalCustomer(IntegrationTestCase):
 		self.server = frappe._dict(
 			customer_matching_email_domains=None,
 			enable_dual_accounts=0,
-			b2b_portal_created_via="b2b-portal",
+			is_b2b_portal_server=1,
 		)
 		patcher = patch(
 			"woocommerce_fusion.tasks.sync_sales_orders.frappe.get_cached_doc", return_value=self.server
@@ -660,7 +660,7 @@ class TestB2BPortalCustomer(IntegrationTestCase):
 		meta_data = [{"id": 1, "key": "_pc_b2b_erp_customer", "value": erp_customer}] if erp_customer else []
 		return frappe._dict(
 			id=901,
-			created_via="b2b-portal",
+			created_via="admin",
 			woocommerce_server="b2b-test-server",
 			billing=json.dumps({"email": email, "phone": phone}),
 			meta_data=json.dumps(meta_data),
@@ -675,13 +675,16 @@ class TestB2BPortalCustomer(IntegrationTestCase):
 		order = self.b2b_order(email="buyer@b2b-portal-test.example", erp_customer="No Such Customer")
 		self.assertEqual(find_b2b_portal_customer(order), self.customer_name)
 
-	def test_the_order_is_b2b_when_created_via_matches_the_server_setting(self):
-		self.assertTrue(is_b2b_portal_order(self.b2b_order()))
-		self.assertFalse(is_b2b_portal_order(frappe._dict(self.b2b_order(), created_via="checkout")))
+	def test_every_order_of_a_b2b_portal_server_is_b2b_however_it_was_created(self):
+		for created_via in ("b2b-portal", "admin", "checkout", "rest-api", ""):
+			order = frappe._dict(self.b2b_order(), created_via=created_via)
+			self.assertTrue(is_b2b_portal_order(order), created_via)
 
-	def test_an_empty_server_setting_treats_no_order_as_b2b(self):
-		self.server.b2b_portal_created_via = None
-		self.assertFalse(is_b2b_portal_order(self.b2b_order()))
+	def test_no_order_of_a_web_server_is_b2b(self):
+		self.server.is_b2b_portal_server = 0
+		for created_via in ("b2b-portal", "admin", "checkout"):
+			order = frappe._dict(self.b2b_order(), created_via=created_via)
+			self.assertFalse(is_b2b_portal_order(order), created_via)
 
 	def test_the_customer_is_found_on_the_billing_email(self):
 		order = self.b2b_order(email="buyer@b2b-portal-test.example")
@@ -751,10 +754,10 @@ class TestB2BSalesOrderCustomerGroup(IntegrationTestCase):
 				.name
 			)
 
-	def sales_order_group(self, created_via, b2b_customer_group="Test B2B Order Group"):
+	def sales_order_group(self, b2b_server, b2b_customer_group="Test B2B Order Group"):
 		"""The customer group the Sales Order is inserted with"""
 		server = frappe._dict(
-			b2b_portal_created_via="b2b-portal",
+			is_b2b_portal_server=b2b_server,
 			b2b_customer_group=b2b_customer_group,
 			company=get_default_company(),
 			delivery_after_days=7,
@@ -768,7 +771,7 @@ class TestB2BSalesOrderCustomerGroup(IntegrationTestCase):
 		order = frappe._dict(
 			id=903,
 			number="903",
-			created_via=created_via,
+			created_via="admin",
 			woocommerce_server="group-test-server",
 			status="processing",
 			currency=frappe.db.get_value("Company", server.company, "default_currency"),
@@ -814,7 +817,7 @@ class TestB2BSalesOrderCustomerGroup(IntegrationTestCase):
 		return inserted[0]
 
 	def test_a_b2b_sales_order_gets_the_b2b_customer_group(self):
-		self.assertEqual(self.sales_order_group("b2b-portal"), "Test B2B Order Group")
+		self.assertEqual(self.sales_order_group(b2b_server=1), "Test B2B Order Group")
 
 	def untouched_group(self):
 		"""The group ERPNext gives a Sales Order for this Customer on its own: the site's default
@@ -823,11 +826,11 @@ class TestB2BSalesOrderCustomerGroup(IntegrationTestCase):
 
 	def test_without_a_b2b_group_the_sales_order_group_is_left_to_erpnext(self):
 		self.assertEqual(
-			self.sales_order_group("b2b-portal", b2b_customer_group=None), self.untouched_group()
+			self.sales_order_group(b2b_server=1, b2b_customer_group=None), self.untouched_group()
 		)
 
 	def test_a_web_order_is_left_to_erpnext(self):
-		self.assertEqual(self.sales_order_group("checkout"), self.untouched_group())
+		self.assertEqual(self.sales_order_group(b2b_server=0), self.untouched_group())
 
 
 class TestB2BPriceListRate(IntegrationTestCase):
@@ -836,13 +839,13 @@ class TestB2BPriceListRate(IntegrationTestCase):
 	price as the Price List Rate for an ERPNext Pricing Rule to discount. Web order prices are final.
 	"""
 
-	def line(self, created_via):
+	def line(self, b2b_server):
 		server = frappe._dict(
-			warehouse="Stores", b2b_portal_created_via="b2b-portal", order_line_item_field_map=[]
+			warehouse="Stores", is_b2b_portal_server=b2b_server, order_line_item_field_map=[]
 		)
 		order = frappe._dict(
 			woocommerce_server="price-list-test-server",
-			created_via=created_via,
+			created_via="admin",
 			prices_include_tax=0,
 			line_items=json.dumps([{"product_id": 0, "quantity": 1, "total": "1499.00", "price": 1499}]),
 		)
@@ -861,28 +864,28 @@ class TestB2BPriceListRate(IntegrationTestCase):
 		return sales_order.items[0]
 
 	def test_a_b2b_line_carries_its_price_as_the_price_list_rate(self):
-		line = self.line("b2b-portal")
+		line = self.line(b2b_server=1)
 		self.assertEqual((line.price_list_rate, line.rate), (1499, 1499))
 
 	def test_a_web_line_leaves_the_price_list_rate_to_erpnext(self):
-		self.assertFalse(self.line("checkout").price_list_rate)
+		self.assertFalse(self.line(b2b_server=0).price_list_rate)
 
 
 class TestB2BPrices(IntegrationTestCase):
 	"""What a B2B portal order's prices mean: GST Inclusive per the portal, list prices in WooCommerce"""
 
 	def setUp(self):
-		server = frappe._dict(b2b_portal_created_via="b2b-portal")
+		self.server = frappe._dict(is_b2b_portal_server=1)
 		patcher = patch(
-			"woocommerce_fusion.tasks.sync_sales_orders.frappe.get_cached_doc", return_value=server
+			"woocommerce_fusion.tasks.sync_sales_orders.frappe.get_cached_doc", return_value=self.server
 		)
 		patcher.start()
 		self.addCleanup(patcher.stop)
 
-	def order(self, created_via="b2b-portal", gst_inclusive="yes", prices_include_tax=0):
+	def order(self, gst_inclusive="yes", prices_include_tax=0):
 		return frappe._dict(
 			woocommerce_server="b2b-prices-test-server",
-			created_via=created_via,
+			created_via="admin",
 			prices_include_tax=prices_include_tax,
 			meta_data=json.dumps([{"key": "_pc_b2b_gst_inclusive", "value": gst_inclusive}]),
 		)
@@ -892,8 +895,9 @@ class TestB2BPrices(IntegrationTestCase):
 		self.assertFalse(prices_include_tax(self.order(gst_inclusive="no")))
 
 	def test_a_web_order_follows_woocommerce_alone(self):
-		self.assertFalse(prices_include_tax(self.order(created_via="checkout")))
-		self.assertTrue(prices_include_tax(self.order(created_via="checkout", prices_include_tax=1)))
+		self.server.is_b2b_portal_server = 0
+		self.assertFalse(prices_include_tax(self.order()))
+		self.assertTrue(prices_include_tax(self.order(prices_include_tax=1)))
 
 	def test_woocommerce_keeps_the_list_price_of_a_b2b_line(self):
 		line = frappe._dict(price_list_rate=1499, rate=1035.66)

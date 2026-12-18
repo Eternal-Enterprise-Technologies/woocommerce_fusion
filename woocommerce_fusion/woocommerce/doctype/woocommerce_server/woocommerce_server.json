@@ -54,7 +54,7 @@
   "customers_sync_section",
   "enable_dual_accounts",
   "customer_matching_email_domains",
-  "b2b_portal_created_via",
+  "is_b2b_portal_server",
   "b2b_customer_group",
   "section_addresses",
   "address_title_convention",
@@ -617,14 +617,14 @@
    "label": "Match Customers by Email Domain"
   },
   {
-   "default": "b2b-portal",
-   "description": "Orders whose <b>Created Via</b> is this value come from the B2B portal. Their <b>Customer</b>, with its Address and Contact, is set up by hand first: the sync only finds it - on the order's <code>_pc_b2b_erp_customer</code> meta, then its billing email, then its mobile number - and never creates one. With no match the order is skipped and an error is logged. Leave empty to treat every order alike.",
-   "fieldname": "b2b_portal_created_via",
-   "fieldtype": "Data",
-   "label": "B2B Portal Orders Created Via"
+   "default": "0",
+   "description": "Tick for the WooCommerce site of the B2B portal: every order from this server is a B2B order. Its <b>Customer</b>, with its Address and Contact, is set up by hand first: the sync only finds it - on the order's <code>_pc_b2b_erp_customer</code> meta, then its billing email, then its mobile number - and never creates one. With no match the order is skipped and an error is logged. Each line carries its price as the <b>Price List Rate</b>, so the Customer's Pricing Rule gives the margin. Leave unticked for a web (B2C) store.",
+   "fieldname": "is_b2b_portal_server",
+   "fieldtype": "Check",
+   "label": "B2B Portal Server"
   },
   {
-   "depends_on": "eval: doc.b2b_portal_created_via",
+   "depends_on": "eval: doc.is_b2b_portal_server",
    "description": "The <b>Customer Group</b> set on the Sales Order of a B2B portal order. Left empty, the Sales Order takes its Customer's group.",
    "fieldname": "b2b_customer_group",
    "fieldtype": "Link",
