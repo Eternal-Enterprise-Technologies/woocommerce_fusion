@@ -10,6 +10,7 @@ from frappe.tests import IntegrationTestCase
 from woocommerce_fusion.tasks.sync_sales_orders import (
 	SynchroniseSalesOrder,
 	encode_line_item_meta_display_values,
+	enqueue_woocommerce_order_sync,
 	find_b2b_portal_customer,
 	find_customer_by_email_domain,
 	find_customer_by_phone,
@@ -19,6 +20,7 @@ from woocommerce_fusion.tasks.sync_sales_orders import (
 	get_woocommerce_line_price,
 	is_b2b_portal_order,
 	prices_include_tax,
+	sync_woocommerce_order_and_notify,
 )
 from woocommerce_fusion.woocommerce.woocommerce_api import (
 	generate_woocommerce_record_name_from_domain_and_id,
@@ -1205,3 +1207,50 @@ def create_gl_account_for_bank(account_name="_Test Bank"):
 		pass
 
 	return frappe.get_doc("Account", {"account_name": account_name, "company": get_default_company()})
+
+
+class TestBackgroundOrderSync(IntegrationTestCase):
+	"""
+	The "Sync this Order to ERPNext" button runs the sync in a background job, so an order with many
+	lines is not cut off by the web request's timeout, and the user is told how it went
+	"""
+
+	MODULE = "woocommerce_fusion.tasks.sync_sales_orders"
+
+	def outcome_of(self, **run_sales_order_sync):
+		with (
+			patch(f"{self.MODULE}.run_sales_order_sync", **run_sales_order_sync),
+			patch(f"{self.MODULE}.frappe.publish_realtime") as publish_realtime,
+		):
+			try:
+				sync_woocommerce_order_and_notify("b2b.example.com~5297")
+			except Exception as err:
+				self.raised = err
+		publish_realtime.assert_called_once()
+		event, outcome = publish_realtime.call_args.args
+		self.assertEqual(event, "woocommerce_order_sync_done")
+		return outcome
+
+	def test_the_button_enqueues_the_sync_on_the_long_queue(self):
+		with patch(f"{self.MODULE}.frappe.enqueue") as enqueue:
+			enqueue_woocommerce_order_sync("b2b.example.com~5297")
+		enqueue.assert_called_once_with(
+			sync_woocommerce_order_and_notify,
+			queue="long",
+			job_id="woocommerce_order_sync::b2b.example.com~5297",
+			deduplicate=True,
+			woocommerce_order_name="b2b.example.com~5297",
+		)
+
+	def test_the_user_is_told_which_sales_order_was_synced(self):
+		outcome = self.outcome_of(return_value=(frappe._dict(name="SO-0001"), None))
+		self.assertEqual((outcome["sales_order"], outcome["error"]), ("SO-0001", None))
+
+	def test_an_order_left_unsynced_is_reported_without_a_sales_order(self):
+		outcome = self.outcome_of(return_value=(None, None))
+		self.assertEqual((outcome["sales_order"], outcome["error"]), (None, None))
+
+	def test_a_failure_is_reported_and_still_fails_the_job(self):
+		outcome = self.outcome_of(side_effect=frappe.ValidationError("No Customer found"))
+		self.assertEqual(outcome["error"], "No Customer found")
+		self.assertIsInstance(self.raised, frappe.ValidationError)
